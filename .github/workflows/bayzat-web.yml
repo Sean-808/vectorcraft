@@ -1,0 +1,74 @@
+# Bayzat Labs build: the browser version only, published as a GitHub release
+# that Labs pins in studio/content/make/craft-releases.json.
+name: Bayzat web release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. <upstream>-bayzat.1 (the tag is v<version>)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bayzat-web-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      VECTORCRAFT_VERSION: ${{ inputs.version }}
+      VECTORCRAFT_BUILD_SHA: ${{ github.sha }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-bayzat\.[0-9]+$ ]] || { echo "::error::use <upstream>-bayzat.<n>"; exit 1; }
+          echo "VECTORCRAFT_BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bayzat-web
+      - uses: storytold/craft-common-actions/actions/install-trunk@main
+        with:
+          trunk-version: "0.21.14"
+      # The browser has no system fonts: the web build embeds them from craft-fonts.
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Add swap for the wasm link
+        run: |
+          sudo fallocate -l 12G /craft-web-swap && sudo chmod 600 /craft-web-swap
+          sudo mkswap /craft-web-swap >/dev/null && sudo swapon /craft-web-swap
+      - name: Build and zip
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: packaging/web/package.sh
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="dist/release/vectorcraft-web-$VERSION.zip"
+          sha=$(sha256sum "$zip" | cut -d' ' -f1)
+          echo "sha256: $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release create "v$VERSION" "$zip" --target "$GITHUB_SHA" --prerelease \
+            --title "Bayzat web $VERSION" --notes "Browser build for Bayzat Labs. sha256: $sha"
